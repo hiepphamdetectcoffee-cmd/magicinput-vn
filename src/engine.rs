@@ -815,6 +815,8 @@ impl Actor {
                 let screen = self.injector.screen_size();
                 let cursor = VirtualCursor::enter(entry, y_ratio, screen);
                 self.injector.move_to(cursor.x, cursor.y);
+                // Nút nhấn trên máy này sẽ được nhả khi đang bị điều khiển, không theo dõi được nữa.
+                self.local_buttons.clear();
                 self.role = Role::Controlled { cursor, pressed: Pressed::default() };
                 self.edge.cooldown(Instant::now());
             }
