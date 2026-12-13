@@ -184,7 +184,7 @@ pub async fn client_pair(stream: TcpStream, me: &LocalIdentity, code: &str) -> R
     let mut opener = Opener::new(&s2c);
     let info = PairInfo { name: me.name.clone(), os: me.os, port: me.listen_port };
     write_frame(&mut w, &sealer.seal(&protocol::encode(&info)?)?).await?;
-    let reply = read_frame(&mut r).await?;
+    let reply = read_frame(&mut r).await.map_err(|_| anyhow!("sai mã ghép nối"))?;
     let peer: PairInfo = protocol::decode(&opener.open(&reply).map_err(|_| anyhow!("sai mã ghép nối"))?)?;
     Ok(PairOutcome {
         peer_id,

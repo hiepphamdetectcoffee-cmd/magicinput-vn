@@ -90,12 +90,8 @@ impl Config {
         }
         let text = serde_json::to_string_pretty(self)?;
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, text).with_context(|| format!("không ghi được {}", tmp.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).ok();
-        }
+        let _ = std::fs::remove_file(&tmp);
+        write_private(&tmp, text.as_bytes()).with_context(|| format!("không ghi được {}", tmp.display()))?;
         std::fs::rename(&tmp, path)?;
         Ok(())
     }
@@ -104,6 +100,21 @@ impl Config {
         let p = self.peer.as_ref()?;
         Some((p.id.clone(), p.secret_bytes()?))
     }
+}
+
+/// Tạo tệp mới chỉ chủ sở hữu đọc được ngay từ đầu (tệp chứa bí mật ghép nối).
+fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    f.write_all(data)?;
+    f.sync_all()
 }
 
 #[cfg(test)]

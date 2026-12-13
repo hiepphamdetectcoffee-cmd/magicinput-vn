@@ -39,6 +39,11 @@ struct Args {
 }
 
 fn main() -> Result<()> {
+    // Bản phát hành Windows không có cửa sổ console riêng; dùng console của dòng lệnh đã mở nó (nếu có).
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -97,7 +102,9 @@ fn main() -> Result<()> {
     }
 
     magicinput_vn::gui::run(handle.clone())?;
-    handle.send(Command::Shutdown);
+    rt.block_on(async {
+        let _ = tokio::time::timeout(Duration::from_secs(2), handle.shutdown()).await;
+    });
     rt.shutdown_timeout(Duration::from_secs(1));
     Ok(())
 }

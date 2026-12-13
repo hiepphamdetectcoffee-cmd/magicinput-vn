@@ -7,9 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::clipboard::{ClipboardIo, ClipboardSync};
@@ -29,6 +30,9 @@ const PING_INTERVAL: Duration = Duration::from_secs(2);
 const PEER_TIMEOUT: Duration = Duration::from_secs(8);
 const DISCOVERY_TTL: Duration = Duration::from_secs(10);
 const MAX_LOG: usize = 30;
+const MAX_PENDING_HANDSHAKES: usize = 8;
+/// Một nấc lăn chuột trên Windows/Linux tương đương bao nhiêu pixel cuộn trên Mac.
+const WHEEL_PX_PER_NOTCH: i64 = 30;
 
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -141,11 +145,18 @@ pub struct EngineOptions {
 pub struct EngineHandle {
     pub commands: UnboundedSender<Command>,
     pub status: Arc<Mutex<Status>>,
+    stopped: watch::Receiver<bool>,
 }
 
 impl EngineHandle {
     pub fn send(&self, cmd: Command) {
         let _ = self.commands.send(cmd);
+    }
+
+    /// Dừng bộ điều phối và chờ nó nhả hết phím/chuột đang giữ.
+    pub async fn shutdown(&self) {
+        self.send(Command::Shutdown);
+        let _ = self.stopped.clone().wait_for(|s| *s).await;
     }
 
     pub fn snapshot(&self) -> Status {
@@ -201,6 +212,7 @@ pub async fn start(opts: EngineOptions) -> Result<EngineHandle> {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, ev_rx) = mpsc::unbounded_channel();
     let status = Arc::new(Mutex::new(Status::default()));
+    let (stopped_tx, stopped_rx) = watch::channel(false);
     let ident = LocalIdentity {
         device_id: opts.config.device_id.clone(),
         name: opts.config.device_name.clone(),
@@ -251,11 +263,13 @@ pub async fn start(opts: EngineOptions) -> Result<EngineHandle> {
         discovered: HashMap::new(),
         pair_in_progress: false,
         log: Vec::new(),
+        wheel_acc: (0, 0),
+        stopped: stopped_tx,
     };
     actor.log("Đã khởi động MagicInput VN");
     actor.publish();
     tokio::spawn(actor.run(cmd_rx, ev_rx, opts.capture));
-    Ok(EngineHandle { commands: cmd_tx, status })
+    Ok(EngineHandle { commands: cmd_tx, status, stopped: stopped_rx })
 }
 
 async fn accept_loop(
@@ -264,6 +278,7 @@ async fn accept_loop(
     shared: Arc<Mutex<Shared>>,
     ev: UnboundedSender<Event>,
 ) {
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_HANDSHAKES));
     loop {
         let (stream, addr) = match listener.accept().await {
             Ok(x) => x,
@@ -273,10 +288,15 @@ async fn accept_loop(
                 continue;
             }
         };
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            tracing::debug!("bỏ kết nối từ {addr}: quá nhiều lượt bắt tay đang chờ");
+            continue;
+        };
         let ident = ident.clone();
         let shared = shared.clone();
         let ev = ev.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             let s1 = shared.clone();
             let take_code = move || {
                 let mut g = s1.lock().unwrap();
@@ -301,6 +321,9 @@ async fn accept_loop(
 
 fn parse_addr(input: &str, default_port: u16) -> Result<SocketAddr> {
     let s = input.trim();
+    if s.is_empty() {
+        bail!("chưa nhập địa chỉ");
+    }
     if let Ok(a) = s.parse::<SocketAddr>() {
         return Ok(a);
     }
@@ -337,6 +360,8 @@ struct Actor {
     discovered: HashMap<String, (Discovered, Instant)>,
     pair_in_progress: bool,
     log: Vec<String>,
+    wheel_acc: (i64, i64),
+    stopped: watch::Sender<bool>,
 }
 
 impl Actor {
@@ -381,6 +406,7 @@ impl Actor {
         }
         self.leave_local();
         self.remote_flag.store(false, Ordering::SeqCst);
+        let _ = self.stopped.send(true);
     }
 
     fn log(&mut self, msg: impl Into<String>) {
@@ -474,7 +500,7 @@ impl Actor {
             Command::StartPairing => {
                 let code = crypto::generate_pairing_code();
                 self.shared.lock().unwrap().pairing_code = Some((code.clone(), Instant::now()));
-                self.log(format!("Mã ghép nối: {code} (hết hạn sau 5 phút, dùng được một lần)"));
+                self.log("Đã tạo mã ghép nối (hết hạn sau 5 phút, dùng được một lần)");
             }
             Command::CancelPairing => {
                 self.shared.lock().unwrap().pairing_code = None;
@@ -676,6 +702,12 @@ impl Actor {
             screen: self.injector.screen_size(),
             version: crate::VERSION.into(),
         });
+        // Bố cục có thể đã đổi khi mất kết nối: máy có mã nhỏ hơn quyết định để hai bên luôn khớp.
+        if let Some(p) = &self.cfg.peer
+            && self.cfg.device_id < p.id
+        {
+            self.send(Message::Layout { peer_side: p.side });
+        }
         let name = self.cfg.peer.as_ref().map(|p| p.name.clone()).unwrap_or_default();
         self.log(format!("Đã kết nối với {name}"));
     }
@@ -812,7 +844,19 @@ impl Actor {
             }
             Message::Wheel { dx, dy } => {
                 if matches!(self.role, Role::Controlled { .. }) {
-                    self.injector.wheel(dx, dy);
+                    if self.ident.os == Os::MacOs {
+                        self.injector.wheel(dx, dy);
+                    } else {
+                        let acc = &mut self.wheel_acc;
+                        acc.0 += dx;
+                        acc.1 += dy;
+                        let (nx, ny) = (acc.0 / WHEEL_PX_PER_NOTCH, acc.1 / WHEEL_PX_PER_NOTCH);
+                        acc.0 -= nx * WHEEL_PX_PER_NOTCH;
+                        acc.1 -= ny * WHEEL_PX_PER_NOTCH;
+                        if nx != 0 || ny != 0 {
+                            self.injector.wheel(nx, ny);
+                        }
+                    }
                 }
             }
             Message::Key { key, down } => {
@@ -884,10 +928,16 @@ impl Actor {
                         self.injector.move_to(cx, cy);
                     }
                     Captured::Button { button, down } => {
+                        if !down && !pressed.buttons.contains(&button) {
+                            return;
+                        }
                         pressed.button(button, down);
                         self.send(Message::MouseButton { button, down });
                     }
-                    Captured::Wheel { dx, dy } => self.send(Message::Wheel { dx, dy }),
+                    Captured::Wheel { dx, dy } => {
+                        let k = if self.ident.os == Os::MacOs { 1 } else { WHEEL_PX_PER_NOTCH };
+                        self.send(Message::Wheel { dx: dx * k, dy: dy * k });
+                    }
                     Captured::Key { key, down } => {
                         if self.hotkey.update(key, down) {
                             self.send(Message::ReleaseAll);
@@ -895,6 +945,10 @@ impl Actor {
                             let (cx, cy) = layout::center(self.injector.screen_size());
                             self.injector.move_to(cx, cy);
                             self.log("Đã đưa con trỏ về máy này (phím tắt)");
+                            return;
+                        }
+                        // Phím đã nhấn trước khi chuyển máy được nhả ngay trên máy này.
+                        if !down && !pressed.keys.contains(&key) {
                             return;
                         }
                         pressed.key(key, down);

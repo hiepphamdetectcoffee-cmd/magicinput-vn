@@ -45,9 +45,34 @@ pub fn start_capture(tx: UnboundedSender<Captured>, remote: Arc<AtomicBool>) {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn run_capture(tx: UnboundedSender<Captured>, remote: Arc<AtomicBool>) {
+    let held = Mutex::new((std::collections::HashSet::new(), std::collections::HashSet::new()));
     let res = rdev::grab(move |event| {
         let _ = tx.send(Captured::from_event(&event.event_type));
-        if remote.load(Ordering::Relaxed) { None } else { Some(event) }
+        let mut held = held.lock().unwrap();
+        let (held_keys, held_buttons) = &mut *held;
+        let pass = match event.event_type {
+            // Không chặn di chuyển chuột: bộ điều phối tự đưa con trỏ về giữa màn hình.
+            EventType::MouseMove { .. } => true,
+            EventType::KeyPress(k) => {
+                let local = !remote.load(Ordering::Relaxed);
+                if local {
+                    held_keys.insert(k);
+                }
+                local
+            }
+            // Phím/nút đã nhấn trên máy này thì luôn được nhả trên máy này.
+            EventType::KeyRelease(k) => held_keys.remove(&k) || !remote.load(Ordering::Relaxed),
+            EventType::ButtonPress(b) => {
+                let local = !remote.load(Ordering::Relaxed);
+                if local {
+                    held_buttons.insert(b);
+                }
+                local
+            }
+            EventType::ButtonRelease(b) => held_buttons.remove(&b) || !remote.load(Ordering::Relaxed),
+            EventType::Wheel { .. } => !remote.load(Ordering::Relaxed),
+        };
+        if pass { Some(event) } else { None }
     });
     if let Err(e) = res {
         tracing::error!(

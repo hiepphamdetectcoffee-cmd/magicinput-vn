@@ -143,7 +143,7 @@ impl App {
     fn options(&mut self, ui: &mut egui::Ui, st: &Status) {
         ui.collapsing("Tuỳ chọn", |ui| {
             let mut cmd = st.cmd_as_ctrl;
-            if ui.checkbox(&mut cmd, "Đổi ⌘ Command (Mac) ↔ Ctrl (Windows/Linux)").changed() {
+            if ui.checkbox(&mut cmd, "Đổi phím Command (Mac) với Ctrl (Windows/Linux)").changed() {
                 self.engine.send(Command::SetCmdAsCtrl(cmd));
             }
             let mut clip = st.sync_clipboard;

@@ -77,6 +77,7 @@ pub enum Message {
         button: Button,
         down: bool,
     },
+    /// Cuộn, tính bằng pixel.
     Wheel {
         dx: i64,
         dy: i64,

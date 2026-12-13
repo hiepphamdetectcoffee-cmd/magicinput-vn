@@ -30,7 +30,7 @@ Name: "vi"; MessagesFile: "Vietnamese.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "firewall"; Description: "Mở tường lửa cho MagicInput VN (TCP 47820, UDP 47821)"; GroupDescription: "Mạng:"
+Name: "firewall"; Description: "Mở tường lửa cho MagicInput VN (TCP 47820, UDP 47821)"; GroupDescription: "Mạng:"; Check: IsAdminInstallMode
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -41,7 +41,7 @@ Name: "{group}\MagicInput VN"; Filename: "{app}\magicinput-vn.exe"
 Name: "{autodesktop}\MagicInput VN"; Filename: "{app}\magicinput-vn.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""MagicInput VN"" dir=in action=allow program=""{app}\magicinput-vn.exe"" enable=yes"; Flags: runhidden; Tasks: firewall
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""MagicInput VN"" dir=in action=allow program=""{app}\magicinput-vn.exe"" remoteip=localsubnet enable=yes"; Flags: runhidden; Tasks: firewall; Check: IsAdminInstallMode
 Filename: "{app}\magicinput-vn.exe"; Description: "{cm:LaunchProgram,MagicInput VN}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
