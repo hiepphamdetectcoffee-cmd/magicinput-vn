@@ -51,9 +51,8 @@ fn run_capture(tx: UnboundedSender<Captured>, remote: Arc<AtomicBool>) {
         let mut held = held.lock().unwrap();
         let (held_keys, held_buttons) = &mut *held;
         let pass = match event.event_type {
-            // Không chặn di chuyển chuột (bộ điều phối tự đưa con trỏ về giữa màn hình),
-            // trừ khi nút chuột nhấn trên máy này còn giữ, để không kéo cửa sổ cục bộ theo.
-            EventType::MouseMove { .. } => held_buttons.is_empty() || !remote.load(Ordering::Relaxed),
+            // Không chặn di chuyển chuột: bộ điều phối tự đưa con trỏ về giữa màn hình.
+            EventType::MouseMove { .. } => true,
             EventType::KeyPress(k) => {
                 let local = !remote.load(Ordering::Relaxed);
                 if local {

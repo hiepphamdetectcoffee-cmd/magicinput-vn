@@ -1,6 +1,6 @@
 //! Bộ điều phối: kết nối, ghép nối, chuyển quyền điều khiển và đồng bộ clipboard.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -264,6 +264,7 @@ pub async fn start(opts: EngineOptions) -> Result<EngineHandle> {
         pair_in_progress: false,
         log: Vec::new(),
         wheel_acc: (0, 0),
+        local_buttons: HashSet::new(),
         stopped: stopped_tx,
     };
     actor.log("Đã khởi động MagicInput VN");
@@ -361,6 +362,7 @@ struct Actor {
     pair_in_progress: bool,
     log: Vec<String>,
     wheel_acc: (i64, i64),
+    local_buttons: HashSet<rdev::Button>,
     stopped: watch::Sender<bool>,
 }
 
@@ -905,8 +907,21 @@ impl Actor {
     fn on_capture(&mut self, c: Captured) {
         match &mut self.role {
             Role::Local => {
-                let Captured::MouseMove { x, y } = c else { return };
-                if !self.can_control || self.conn.is_none() || self.cfg.peer.is_none() {
+                let (x, y) = match c {
+                    Captured::MouseMove { x, y } => (x, y),
+                    Captured::Button { button, down } => {
+                        if down {
+                            self.local_buttons.insert(button);
+                        } else {
+                            self.local_buttons.remove(&button);
+                        }
+                        return;
+                    }
+                    _ => return,
+                };
+                // Không chuyển máy khi đang giữ nút chuột (ví dụ đang kéo cửa sổ).
+                if !self.local_buttons.is_empty() || !self.can_control || self.conn.is_none() || self.cfg.peer.is_none()
+                {
                     return;
                 }
                 let screen = self.injector.screen_size();
