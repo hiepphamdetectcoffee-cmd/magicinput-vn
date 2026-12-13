@@ -61,13 +61,13 @@ fn st(n: &Node) -> Status {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pair_switch_type_and_return() {
-    let a = node("Máy A", 49820, Os::MacOs, true, Some("Xin chào Việt Nam")).await;
-    let b = node("Máy B", 49830, Os::Windows, false, None).await;
+    let a = node("Máy A", 0, Os::MacOs, true, Some("Xin chào Việt Nam")).await;
+    let b = node("Máy B", 0, Os::Windows, false, None).await;
 
     a.handle.send(Command::StartPairing);
     wait_for("mã ghép nối", || st(&a).pairing_code.is_some()).await;
     let code = st(&a).pairing_code.unwrap();
-    b.handle.send(Command::PairWith { addr: "127.0.0.1:49820".into(), code });
+    b.handle.send(Command::PairWith { addr: format!("127.0.0.1:{}", st(&a).listen_port), code });
 
     for _ in 0..200 {
         if st(&a).connection == ConnState::Connected && st(&b).connection == ConnState::Connected {
@@ -137,13 +137,13 @@ async fn pair_switch_type_and_return() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wrong_code_does_not_pair() {
-    let a = node("A", 49840, Os::Linux, true, None).await;
-    let b = node("B", 49850, Os::Linux, true, None).await;
+    let a = node("A", 0, Os::Linux, true, None).await;
+    let b = node("B", 0, Os::Linux, true, None).await;
     a.handle.send(Command::StartPairing);
     wait_for("mã", || st(&a).pairing_code.is_some()).await;
     let code = st(&a).pairing_code.unwrap();
     let wrong = if code == "000000" { "111111".to_string() } else { "000000".to_string() };
-    b.handle.send(Command::PairWith { addr: "127.0.0.1:49840".into(), code: wrong });
+    b.handle.send(Command::PairWith { addr: format!("127.0.0.1:{}", st(&a).listen_port), code: wrong });
     wait_for("B thử xong", || !st(&b).pairing_busy && !st(&b).log.is_empty() && st(&b).log.len() >= 2).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(st(&a).peer.is_none());
